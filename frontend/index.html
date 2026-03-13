@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Free PDF Editor</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <h1>Free PDF Editor</h1>
+        <p>
+          Full-page editing for text-based PDFs, plus page organize, append, and download. Runs
+          locally on your machine.
+        </p>
+      </header>
+
+      <section class="panel">
+        <h2>1) Upload PDF</h2>
+        <div class="row">
+          <input id="uploadInput" type="file" accept="application/pdf,.pdf" />
+          <button id="uploadBtn" type="button">Upload</button>
+        </div>
+        <label>
+          Rename PDF
+          <input id="renameInput" type="text" placeholder="Optional: edited-document.pdf" />
+        </label>
+        <p class="muted" id="docInfo">No file uploaded.</p>
+      </section>
+
+      <section class="panel" id="bulkReplacePanel">
+        <h2>Bulk Replace (Hidden in MVP)</h2>
+        <div class="grid-2">
+          <label>
+            Find
+            <input id="findText" type="text" placeholder="Old text" />
+          </label>
+          <label>
+            Replace with
+            <input id="replaceText" type="text" placeholder="New text" />
+          </label>
+        </div>
+        <div class="row">
+          <label class="inline">
+            <input id="caseSensitive" type="checkbox" />
+            Case sensitive
+          </label>
+          <button id="replaceBtn" type="button">Apply Text Replace</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>2) Organize Pages + Open Editor</h2>
+        <p class="muted">Move pages up/down, remove pages, or open full-page text editing.</p>
+        <div id="pages" class="pages"></div>
+        <div class="row">
+          <button id="applyOrganizeBtn" type="button">Apply Page Organization</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>3) Add Pages from Another PDF</h2>
+        <div class="row">
+          <input id="appendInput" type="file" accept="application/pdf,.pdf" />
+          <button id="appendBtn" type="button">Append All Pages</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>4) Download</h2>
+        <div class="row">
+          <button id="downloadBtn" type="button">Download Edited PDF</button>
+        </div>
+      </section>
+
+      <p id="status" class="status"></p>
+    </main>
+
+    <div id="editorModal" class="editor-modal" aria-hidden="true">
+      <div class="editor-dialog">
+        <header class="editor-header">
+          <div>
+            <h3 id="editorTitle">Page Editor</h3>
+            <p class="muted" id="editorSubtitle">Drag to select characters, then replace/delete.</p>
+          </div>
+          <button id="editorCancelTopBtn" class="secondary" type="button">Close</button>
+        </header>
+
+        <div class="editor-layout">
+          <section class="editor-canvas-panel">
+            <div class="editor-canvas-wrap">
+              <div id="editorCanvas" class="editor-canvas">
+                <img id="editorImage" alt="Editor page preview" draggable="false" />
+                <div id="editorOverlay" class="editor-overlay"></div>
+                <div id="editorBoundaryBox" class="editor-boundary-box hidden"></div>
+                <div id="editorBoundaryHandleNw" class="editor-boundary-handle hidden" data-corner="nw"></div>
+                <div id="editorBoundaryHandleNe" class="editor-boundary-handle hidden" data-corner="ne"></div>
+                <div id="editorBoundaryHandleSw" class="editor-boundary-handle hidden" data-corner="sw"></div>
+                <div id="editorBoundaryHandleSe" class="editor-boundary-handle hidden" data-corner="se"></div>
+                <div id="editorImageGhost" class="editor-image-ghost hidden"></div>
+                <div id="editorImageBox" class="editor-image-box hidden"></div>
+                <div id="editorImageHandleNw" class="editor-image-handle hidden" data-corner="nw"></div>
+                <div id="editorImageHandleNe" class="editor-image-handle hidden" data-corner="ne"></div>
+                <div id="editorImageHandleSw" class="editor-image-handle hidden" data-corner="sw"></div>
+                <div id="editorImageHandleSe" class="editor-image-handle hidden" data-corner="se"></div>
+              </div>
+            </div>
+          </section>
+
+          <aside class="editor-sidebar">
+            <p id="editorWarnings" class="editor-warnings hidden"></p>
+            <p id="editorSelectionInfo" class="muted">No text selected.</p>
+
+            <label>
+              Selection text
+              <textarea
+                id="editorText"
+                rows="8"
+                placeholder="Select text on the page, then edit it here."
+              ></textarea>
+            </label>
+
+            <div class="row">
+              <button id="editorReplaceBtn" type="button">Replace Selection</button>
+              <button id="editorDeleteBtn" class="danger" type="button">Delete Selection</button>
+            </div>
+
+            <fieldset class="editor-style">
+              <legend>Style override (optional)</legend>
+              <label class="inline">
+                <input id="styleEnable" type="checkbox" />
+                Enable override
+              </label>
+              <label>
+                Fallback font
+                <input id="styleFontName" type="text" placeholder="Auto" list="styleFontNameOptions" />
+                <datalist id="styleFontNameOptions"></datalist>
+              </label>
+              <label>
+                Font size
+                <input id="styleFontSize" type="number" min="1" step="0.5" placeholder="Auto" />
+              </label>
+              <label class="inline">
+                <input id="styleColorEnable" type="checkbox" />
+                Override color
+              </label>
+              <input id="styleColor" type="color" value="#000000" />
+            </fieldset>
+
+            <fieldset class="editor-style">
+              <legend>Text fit (optional)</legend>
+              <label>
+                Fit strategy
+                <select id="fitMode">
+                  <option value="font_size_first">Font size first</option>
+                  <option value="spacing_then_font">Line spacing first</option>
+                </select>
+              </label>
+              <label>
+                Min line spacing ratio
+                <input id="fitMinLineHeight" type="number" min="0.5" max="1" step="0.05" value="0.75" />
+              </label>
+              <label>
+                Line spacing step
+                <input id="fitLineHeightStep" type="number" min="0.01" max="0.5" step="0.01" value="0.05" />
+              </label>
+            </fieldset>
+
+            <fieldset class="editor-style">
+              <legend>Image Tool</legend>
+              <button id="insertImageBtn" class="secondary" type="button">Insert Image</button>
+              <input id="insertImageInput" type="file" accept="image/*" class="hidden" />
+              <p id="imageToolInfo" class="muted">
+                Select an image, then drag on the page to draw a placement box.
+              </p>
+              <label>
+                Rotation (degrees)
+                <input id="imageRotateRange" type="range" min="-180" max="180" step="1" value="0" disabled />
+              </label>
+              <input id="imageRotateNumber" type="number" min="-180" max="180" step="1" value="0" disabled />
+              <label>
+                <input id="imagePreserveWidgets" type="checkbox" checked />
+                Keep Preview-editable form fields (image may go behind fields)
+              </label>
+              <div class="row">
+                <button id="imagePlaceBtn" type="button" disabled>Place Image</button>
+                <button id="imageCancelBtn" class="secondary" type="button" disabled>Cancel Image</button>
+              </div>
+            </fieldset>
+
+            <div class="row">
+              <button id="editorUndoBtn" class="secondary" type="button">Undo</button>
+              <button id="editorRedoBtn" class="secondary" type="button">Redo</button>
+            </div>
+
+            <div class="row">
+              <button id="editorSaveBtn" type="button">Save Page</button>
+              <button id="editorCancelBtn" class="secondary" type="button">Cancel</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
