@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -16,10 +17,45 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+APP_DISPLAY_NAME = "Free PDF Editor"
 ROOT = Path(__file__).resolve().parent.parent
-STATIC_DIR = ROOT / "frontend"
+
+
+def _bundle_root() -> Path:
+    if getattr(sys, "_MEIPASS", None):
+        return Path(sys._MEIPASS)
+    return ROOT
+
+
+def _default_user_data_root() -> Path:
+    override = os.getenv("PDF_EDITOR_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Application Support" / "FreePdfEditor").resolve()
+    if sys.platform.startswith("win"):
+        appdata = os.getenv("APPDATA")
+        if appdata:
+            return (Path(appdata) / "FreePdfEditor").resolve()
+        return (Path.home() / "AppData" / "Roaming" / "FreePdfEditor").resolve()
+
+    xdg_data_home = os.getenv("XDG_DATA_HOME")
+    if xdg_data_home:
+        return (Path(xdg_data_home) / "FreePdfEditor").resolve()
+    return (Path.home() / ".local" / "share" / "FreePdfEditor").resolve()
+
+
+def _is_packaged_runtime() -> bool:
+    return bool(getattr(sys, "frozen", False) or getattr(sys, "_MEIPASS", None))
+
+
+BUNDLE_ROOT = _bundle_root()
+STATIC_DIR = Path(os.getenv("PDF_EDITOR_STATIC_DIR") or (BUNDLE_ROOT / "frontend")).resolve()
 SESSION_ROOT = ROOT / "sessions"
-SESSION_ROOT.mkdir(exist_ok=True)
+if _is_packaged_runtime():
+    SESSION_ROOT = (_default_user_data_root() / "sessions").resolve()
+SESSION_ROOT.mkdir(parents=True, exist_ok=True)
 
 MAX_UPLOAD_SIZE_BYTES = 100 * 1024 * 1024
 ALLOWED_CONTENT_TYPES = {"application/pdf", "application/x-pdf", "binary/octet-stream"}
@@ -120,6 +156,7 @@ class EditorChar(BaseModel):
     char_id: str
     text: str
     bbox: tuple[float, float, float, float]
+    origin: tuple[float, float] | None = None
     font_name: str
     font_size: float
     color_rgb: tuple[float, float, float]
@@ -147,6 +184,14 @@ class ApplyEditRequest(BaseModel):
     style_override: EditorStyle | None = None
     fit_options: EditorFitOptions | None = None
     boundary_box: EditorBoundaryBox | None = None
+
+
+class WhiteoutRequest(BaseModel):
+    revision: int = Field(ge=0)
+    x0: float = Field(ge=0.0, le=20000.0)
+    y0: float = Field(ge=0.0, le=20000.0)
+    x1: float = Field(ge=0.0, le=20000.0)
+    y1: float = Field(ge=0.0, le=20000.0)
 
 
 class RevisionResponse(BaseModel):
@@ -507,11 +552,16 @@ def _extract_editor_chars(page: fitz.Page) -> tuple[list[EditorChar], EditorStyl
                     if not text or not bbox or len(bbox) != 4:
                         continue
                     x0, y0, x1, y1 = (float(v) for v in bbox)
+                    raw_origin = char.get("origin")
+                    origin = None
+                    if raw_origin and len(raw_origin) == 2:
+                        origin = (float(raw_origin[0]), float(raw_origin[1]))
                     chars.append(
                         EditorChar(
                             char_id=f"{block_index}:{line_index}:{span_index}:{char_index}",
                             text=text,
                             bbox=(x0, y0, x1, y1),
+                            origin=origin,
                             font_name=font_name,
                             font_size=font_size,
                             color_rgb=color_rgb,
@@ -600,6 +650,24 @@ def _probe_textbox_leftover(
     leftover = probe_page.insert_textbox(rect, text, **kwargs)
     probe_doc.close()
     return float(leftover)
+
+
+def _selected_chars_are_single_line(chars: list[EditorChar]) -> bool:
+    if not chars:
+        return False
+    first_parts = chars[0].char_id.split(":")
+    if len(first_parts) < 2:
+        return False
+    first_line_key = tuple(first_parts[:2])
+    for char in chars:
+        parts = char.char_id.split(":")
+        if len(parts) < 2 or tuple(parts[:2]) != first_line_key:
+            return False
+    return True
+
+
+def _text_width_leftover(text: str, *, rect: fitz.Rect, font_name: str, font_size: float) -> float:
+    return float(rect.width) - float(fitz.get_text_length(text, fontname=font_name, fontsize=font_size))
 
 
 def _probe_widget_text_fit(
@@ -903,8 +971,9 @@ def _apply_widget_edit_if_possible(
         if style_override and style_override.color_rgb is not None
         else tuple(getattr(widget, "text_color", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0))
     )
-    fixed_size_override = bool(style_override and style_override.font_size is not None)
     field_flags = int(getattr(widget, "field_flags", 0) or 0)
+    is_multiline_widget = bool(field_flags & fitz.PDF_TX_FIELD_IS_MULTILINE)
+    fixed_size_override = bool(style_override and style_override.font_size is not None and not is_multiline_widget)
 
     inferred_size = max(
         [char.font_size for char in selected_chars if char.font_size > 0] or [12.0]
@@ -1138,13 +1207,109 @@ def _apply_editor_edit(doc: fitz.Document, page_index: int, body: ApplyEditReque
     final_font_size = max(float(final_style.font_size or page_default_style.font_size or 12.0), 1.0)
     final_color = _clamp_rgb01(final_style.color_rgb or (0.0, 0.0, 0.0))
     fixed_size_override = bool(body.style_override and body.style_override.font_size is not None)
+    chosen_font = final_font_name
 
     if not body.replacement_text:
         page.add_redact_annot(selection_rect, fill=(1, 1, 1))
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
         return warnings
 
-    chosen_font = final_font_name
+    has_line_breaks = ("\n" in body.replacement_text) or ("\r" in body.replacement_text)
+    first_origin = selected_chars[0].origin if selected_chars else None
+    if first_origin and not has_line_breaks and _selected_chars_are_single_line(selected_chars):
+        chosen_size = final_font_size if fixed_size_override else max(final_font_size, EDITOR_MIN_FONT_SIZE)
+        applied_size = chosen_size
+        probe_leftover = float("-inf")
+
+        def _probe_single_line_width(*, font_size: float) -> float:
+            nonlocal chosen_font
+            try:
+                return _text_width_leftover(
+                    body.replacement_text,
+                    rect=selection_rect,
+                    font_name=chosen_font,
+                    font_size=font_size,
+                )
+            except Exception as exc:
+                current_key = chosen_font.casefold()
+                if user_fallback_font and user_fallback_font.casefold() != current_key:
+                    chosen_font = user_fallback_font
+                    warnings.append("Original font could not be used. Applied requested fallback font.")
+                    return _probe_single_line_width(font_size=font_size)
+                if current_key != "helv":
+                    chosen_font = "helv"
+                    if user_fallback_font and current_key == user_fallback_font.casefold():
+                        warnings.append("Requested fallback font could not be used. Applied Helvetica fallback.")
+                    else:
+                        warnings.append("Original font could not be used. Applied Helvetica fallback.")
+                    return _text_width_leftover(
+                        body.replacement_text,
+                        rect=selection_rect,
+                        font_name=chosen_font,
+                        font_size=font_size,
+                    )
+                raise HTTPException(status_code=400, detail="Failed to measure replacement text.") from exc
+
+        if fixed_size_override:
+            probe_leftover = _probe_single_line_width(font_size=applied_size)
+            if probe_leftover < 0:
+                warnings.append(f"Replacement text overflowed at fixed override font size {applied_size:.1f}pt.")
+        else:
+            fits = False
+            while chosen_size >= EDITOR_MIN_FONT_SIZE - 1e-9:
+                probe_leftover = _probe_single_line_width(font_size=chosen_size)
+                if probe_leftover >= 0:
+                    applied_size = chosen_size
+                    fits = True
+                    break
+                chosen_size = round(chosen_size - 0.5, 2)
+
+            if not fits:
+                applied_size = EDITOR_MIN_FONT_SIZE
+                probe_leftover = _probe_single_line_width(font_size=applied_size)
+                if probe_leftover < 0:
+                    warnings.append(
+                        f"Replacement text still overflowed at minimum {EDITOR_MIN_FONT_SIZE:.1f}pt font size."
+                    )
+
+            if applied_size < final_font_size - 1e-9:
+                warnings.append(f"Font size reduced from {final_font_size:.1f}pt to {applied_size:.1f}pt to fit.")
+
+        if probe_leftover < 0:
+            warnings.append(
+                "Replacement was not applied because the text does not fit in the selected area. "
+                "Increase the boundary box or reduce the font size."
+            )
+            return list(dict.fromkeys(warnings))
+
+        page.add_redact_annot(selection_rect, fill=(1, 1, 1))
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+
+        insert_point = fitz.Point(float(first_origin[0]), float(first_origin[1]))
+        insert_kwargs: dict[str, object] = {
+            "fontsize": applied_size,
+            "fontname": chosen_font,
+            "color": final_color,
+        }
+        try:
+            page.insert_text(insert_point, body.replacement_text, **insert_kwargs)
+        except Exception as exc:
+            current_key = chosen_font.casefold()
+            if user_fallback_font and user_fallback_font.casefold() != current_key:
+                chosen_font = user_fallback_font
+                warnings.append("Original font could not be used. Applied requested fallback font.")
+                insert_kwargs["fontname"] = chosen_font
+                page.insert_text(insert_point, body.replacement_text, **insert_kwargs)
+            elif current_key != "helv":
+                chosen_font = "helv"
+                warnings.append("Original font could not be used. Applied Helvetica fallback.")
+                insert_kwargs["fontname"] = chosen_font
+                page.insert_text(insert_point, body.replacement_text, **insert_kwargs)
+            else:
+                raise HTTPException(status_code=400, detail="Failed to insert replacement text.") from exc
+
+        return list(dict.fromkeys(warnings))
+
     chosen_size = final_font_size if fixed_size_override else max(final_font_size, EDITOR_MIN_FONT_SIZE)
     applied_size = chosen_size
     applied_line_height: float | None = None
@@ -1629,6 +1794,79 @@ def editor_apply(session_id: str, page_index: int, body: ApplyEditRequest) -> Ed
     return _build_editor_model(draft)
 
 
+@app.post("/api/session/{session_id}/page/{page_index}/editor/whiteout", response_model=EditorModelResponse)
+def editor_whiteout(session_id: str, page_index: int, body: WhiteoutRequest) -> EditorModelResponse:
+    draft = _require_draft(session_id, page_index)
+    if body.revision != draft.revision:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Revision mismatch. Expected {draft.revision}, got {body.revision}.",
+        )
+
+    undo_snapshot = _snapshot_current_pdf(draft, draft.undo_stack, "undo")
+    doc = _open_pdf_or_400(draft.draft_pdf_path)
+    page_had_annots = False
+    page_had_widgets = False
+    try:
+        if page_index < 0 or page_index >= doc.page_count:
+            raise HTTPException(status_code=404, detail="Page not found.")
+        page = doc[page_index]
+        whiteout_rect = _normalize_image_rect_to_page(
+            page_rect=page.rect,
+            x0=body.x0,
+            y0=body.y0,
+            x1=body.x1,
+            y1=body.y1,
+        )
+        if whiteout_rect.width < 1.0 or whiteout_rect.height < 1.0:
+            raise HTTPException(status_code=400, detail="Whiteout rectangle is too small.")
+
+        page_had_annots = _page_has_annots(page)
+        page_had_widgets = _page_has_widgets(page)
+        if page_had_annots or page_had_widgets:
+            doc.bake(annots=page_had_annots, widgets=page_had_widgets)
+            page = doc[page_index]
+
+        page.add_redact_annot(whiteout_rect, fill=(1, 1, 1))
+        page.apply_redactions(
+            images=fitz.PDF_REDACT_IMAGE_PIXELS,
+            graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+            text=fitz.PDF_REDACT_TEXT_NONE,
+        )
+        page.draw_rect(
+            whiteout_rect,
+            color=None,
+            fill=(1, 1, 1),
+            width=0,
+            overlay=True,
+        )
+        _save_overwrite(doc, draft.draft_pdf_path)
+    except HTTPException:
+        doc.close()
+        if draft.undo_stack and draft.undo_stack[-1] == undo_snapshot:
+            stale = draft.undo_stack.pop()
+            if stale.exists():
+                stale.unlink()
+        raise
+    except Exception as exc:
+        doc.close()
+        if draft.undo_stack and draft.undo_stack[-1] == undo_snapshot:
+            stale = draft.undo_stack.pop()
+            if stale.exists():
+                stale.unlink()
+        raise HTTPException(status_code=400, detail="Failed to apply whiteout.") from exc
+    doc.close()
+
+    _cleanup_paths(draft.redo_stack)
+    draft.revision += 1
+    draft.warnings = []
+    if page_had_annots or page_had_widgets:
+        draft.warnings.append(
+            "Flattened PDF annotations or form fields on this page so whiteout can affect their visible pixels."
+        )
+    return _build_editor_model(draft)
+
+
 @app.post(
     "/api/session/{session_id}/page/{page_index}/editor/insert-image",
     response_model=EditorModelResponse,
@@ -1731,6 +1969,10 @@ async def editor_insert_image(
     draft.revision += 1
     draft.warnings = []
     if preserve_widgets:
+        if page_has_widgets:
+            draft.warnings.append(
+                "Preserved PDF form fields so they remain editable in Preview."
+            )
         if removed_button_widgets:
             draft.warnings.append(
                 "Removed overlapping button/image placeholder fields so the image can appear on top "

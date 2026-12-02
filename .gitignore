@@ -2,3 +2,12 @@
 __pycache__/
 *.pyc
 sessions/
+build/
+dist/
+
+# Local personal files, outputs & temp
+.DS_Store
+.pytest_cache/
+output/
+tmp/
+Untitled.rtf

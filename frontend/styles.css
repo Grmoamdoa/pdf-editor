@@ -123,6 +123,11 @@ button.secondary:hover:not(:disabled) {
   background: #e6f5f3;
 }
 
+button.secondary.active {
+  background: #d6efec;
+  border-color: var(--accent-strong);
+}
+
 button.danger {
   background: var(--danger);
 }
@@ -362,6 +367,15 @@ button.danger:hover:not(:disabled) {
 .editor-image-handle[data-corner="ne"],
 .editor-image-handle[data-corner="sw"] {
   cursor: nesw-resize;
+}
+
+.editor-whiteout-box {
+  position: absolute;
+  border: 2px solid rgba(170, 122, 0, 0.98);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(170, 122, 0, 0.35);
+  pointer-events: none;
+  z-index: 10;
 }
 
 .editor-sidebar {

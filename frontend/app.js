@@ -20,6 +20,16 @@ function createImageToolState() {
   };
 }
 
+function createWhiteoutToolState() {
+  return {
+    active: false,
+    interaction: null,
+    pointerId: null,
+    drawAnchor: null,
+    rect: null,
+  };
+}
+
 const state = {
   sessionId: null,
   filename: null,
@@ -49,6 +59,7 @@ const state = {
       rect: null,
     },
     imageTool: createImageToolState(),
+    whiteoutTool: createWhiteoutToolState(),
   },
 };
 
@@ -87,9 +98,11 @@ const els = {
   editorImageHandleNe: document.getElementById("editorImageHandleNe"),
   editorImageHandleSw: document.getElementById("editorImageHandleSw"),
   editorImageHandleSe: document.getElementById("editorImageHandleSe"),
+  editorWhiteoutBox: document.getElementById("editorWhiteoutBox"),
   editorText: document.getElementById("editorText"),
   editorReplaceBtn: document.getElementById("editorReplaceBtn"),
   editorDeleteBtn: document.getElementById("editorDeleteBtn"),
+  editorWhiteoutBtn: document.getElementById("editorWhiteoutBtn"),
   editorUndoBtn: document.getElementById("editorUndoBtn"),
   editorRedoBtn: document.getElementById("editorRedoBtn"),
   editorSaveBtn: document.getElementById("editorSaveBtn"),
@@ -172,6 +185,19 @@ function ensureImageToolUi() {
 }
 
 ensureImageToolUi();
+
+function ensureWhiteoutToolUi() {
+  if (els.editorWhiteoutBox || !els.editorCanvas) {
+    return;
+  }
+  const node = document.createElement("div");
+  node.id = "editorWhiteoutBox";
+  node.className = "editor-whiteout-box hidden";
+  els.editorCanvas.appendChild(node);
+  els.editorWhiteoutBox = node;
+}
+
+ensureWhiteoutToolUi();
 
 function setStatus(message, isError = false) {
   els.status.textContent = message;
@@ -428,6 +454,7 @@ function closeModal() {
   };
   releaseImageToolState();
   state.editor.imageTool = createImageToolState();
+  state.editor.whiteoutTool = createWhiteoutToolState();
   state.editor.warnings = [];
   els.editorOverlay.innerHTML = "";
   els.editorBoundaryBox.classList.add("hidden");
@@ -453,6 +480,8 @@ function closeModal() {
   els.editorImageHandleNe.removeAttribute("style");
   els.editorImageHandleSw.removeAttribute("style");
   els.editorImageHandleSe.removeAttribute("style");
+  els.editorWhiteoutBox.classList.add("hidden");
+  els.editorWhiteoutBox.removeAttribute("style");
   els.insertImageInput.value = "";
   els.imageRotateRange.value = "0";
   els.imageRotateRange.disabled = true;
@@ -506,6 +535,10 @@ function selectedRange() {
 
 function isImageToolActive() {
   return Boolean(state.editor.imageTool?.active && state.editor.imageTool?.sourceImage);
+}
+
+function isWhiteoutToolActive() {
+  return Boolean(state.editor.whiteoutTool?.active);
 }
 
 function clearSelection() {
@@ -568,7 +601,7 @@ function renderSelection() {
 }
 
 function beginSelection(index) {
-  if (isImageToolActive()) {
+  if (isImageToolActive() || isWhiteoutToolActive()) {
     return;
   }
   state.editor.selecting = true;
@@ -578,7 +611,7 @@ function beginSelection(index) {
 }
 
 function updateSelection(index) {
-  if (isImageToolActive()) {
+  if (isImageToolActive() || isWhiteoutToolActive()) {
     return;
   }
   if (!state.editor.selecting) {
@@ -740,7 +773,7 @@ function applyBoundaryResizePoint(point) {
 }
 
 function startBoundaryResize(event, source, corner) {
-  if (isImageToolActive()) {
+  if (isImageToolActive() || isWhiteoutToolActive()) {
     return;
   }
   const rect = state.editor.boundary.rect;
@@ -836,6 +869,21 @@ function resetImageTool(keepSource = false) {
   state.editor.imageTool = next;
   syncImageRotationInputs();
   renderImageTool();
+}
+
+function resetWhiteoutTool() {
+  state.editor.whiteoutTool = createWhiteoutToolState();
+  renderWhiteoutTool();
+}
+
+function activateWhiteoutTool() {
+  resetImageTool(false);
+  clearSelection();
+  state.editor.whiteoutTool = {
+    ...createWhiteoutToolState(),
+    active: true,
+  };
+  renderWhiteoutTool();
 }
 
 function syncImageRotationInputs() {
@@ -945,6 +993,32 @@ function renderImageTool() {
   }
 }
 
+function renderWhiteoutTool() {
+  const tool = state.editor.whiteoutTool;
+  const rect = tool?.rect;
+  if (!tool?.active || !rect) {
+    els.editorWhiteoutBox.classList.add("hidden");
+    els.editorWhiteoutBox.removeAttribute("style");
+    if (els.editorWhiteoutBtn) {
+      els.editorWhiteoutBtn.disabled = !state.editor.open;
+      els.editorWhiteoutBtn.classList.toggle("active", Boolean(tool?.active));
+    }
+    return;
+  }
+
+  const pageWidth = state.editor.pageWidth || 1;
+  const pageHeight = state.editor.pageHeight || 1;
+  els.editorWhiteoutBox.classList.remove("hidden");
+  els.editorWhiteoutBox.style.left = `${(rect.x0 / pageWidth) * 100}%`;
+  els.editorWhiteoutBox.style.top = `${(rect.y0 / pageHeight) * 100}%`;
+  els.editorWhiteoutBox.style.width = `${Math.max(((rect.x1 - rect.x0) / pageWidth) * 100, 0.08)}%`;
+  els.editorWhiteoutBox.style.height = `${Math.max(((rect.y1 - rect.y0) / pageHeight) * 100, 0.08)}%`;
+  if (els.editorWhiteoutBtn) {
+    els.editorWhiteoutBtn.disabled = false;
+    els.editorWhiteoutBtn.classList.add("active");
+  }
+}
+
 function aspectRectFromAnchor(anchor, point, aspectRatio) {
   const pageWidth = state.editor.pageWidth || 1;
   const pageHeight = state.editor.pageHeight || 1;
@@ -1042,6 +1116,26 @@ function startImageDraw(event) {
   renderImageTool();
 }
 
+function startWhiteoutDraw(event) {
+  const tool = state.editor.whiteoutTool;
+  if (!tool?.active || state.editor.boundary.resizing || isImageToolActive()) {
+    return;
+  }
+  if (event.button !== 0) {
+    return;
+  }
+  const point = overlayPointToPage(event);
+  if (!point) {
+    return;
+  }
+  event.preventDefault();
+  tool.interaction = "draw";
+  tool.pointerId = event.pointerId ?? null;
+  tool.drawAnchor = point;
+  tool.rect = normalizeBoundaryRect({ x0: point.x, y0: point.y, x1: point.x, y1: point.y });
+  renderWhiteoutTool();
+}
+
 function startImageMove(event) {
   const tool = state.editor.imageTool;
   if (!isImageToolActive() || !tool.rect || state.editor.boundary.resizing) {
@@ -1127,6 +1221,59 @@ function moveImageInteraction(event) {
     tool.rect = moveRectWithinPage(tool.startRect, deltaX, deltaY);
   }
   renderImageTool();
+}
+
+function moveWhiteoutInteraction(event) {
+  const tool = state.editor.whiteoutTool;
+  if (!tool?.active || tool.interaction !== "draw" || !tool.drawAnchor) {
+    return;
+  }
+  if (tool.pointerId != null && event.pointerId != null && event.pointerId !== tool.pointerId) {
+    return;
+  }
+  const point = overlayPointToPage(event);
+  if (!point) {
+    return;
+  }
+  event.preventDefault();
+  tool.rect = normalizeBoundaryRect({
+    x0: tool.drawAnchor.x,
+    y0: tool.drawAnchor.y,
+    x1: point.x,
+    y1: point.y,
+  });
+  renderWhiteoutTool();
+}
+
+async function endWhiteoutInteraction(event) {
+  const tool = state.editor.whiteoutTool;
+  if (!tool?.active || tool.interaction !== "draw") {
+    return;
+  }
+  if (tool.pointerId != null && event?.pointerId != null && event.pointerId !== tool.pointerId) {
+    return;
+  }
+  event?.preventDefault?.();
+  const rect = tool.rect;
+  tool.interaction = null;
+  tool.pointerId = null;
+  tool.drawAnchor = null;
+  renderWhiteoutTool();
+
+  if (!rect || (rect.x1 - rect.x0) < 1 || (rect.y1 - rect.y0) < 1) {
+    resetWhiteoutTool();
+    setStatus("Whiteout canceled: draw a larger box.", true);
+    return;
+  }
+
+  try {
+    await whiteoutEditorRect(rect);
+  } catch (error) {
+    const message = error?.message || "Failed to whiteout selection.";
+    resetWhiteoutTool();
+    setStatus(message, true);
+    renderWarnings([message]);
+  }
 }
 
 function endImageInteraction(event) {
@@ -1286,7 +1433,7 @@ function renderEditorOverlay() {
     el.dataset.index = String(idx);
 
     el.addEventListener("pointerdown", (event) => {
-      if (state.editor.boundary.resizing || isImageToolActive()) {
+      if (state.editor.boundary.resizing || isImageToolActive() || isWhiteoutToolActive()) {
         return;
       }
       if (event.button !== 0) {
@@ -1296,7 +1443,7 @@ function renderEditorOverlay() {
       beginSelection(idx);
     });
     el.addEventListener("pointerenter", () => {
-      if (isImageToolActive()) {
+      if (isImageToolActive() || isWhiteoutToolActive()) {
         return;
       }
       updateSelection(idx);
@@ -1309,6 +1456,7 @@ function renderEditorOverlay() {
   els.editorOverlay.appendChild(fragment);
   renderBoundaryBox();
   renderImageTool();
+  renderWhiteoutTool();
 }
 
 function renderEditorModel(model) {
@@ -1339,6 +1487,7 @@ function renderEditorModel(model) {
   renderEditorOverlay();
   renderBoundaryBox();
   renderImageTool();
+  renderWhiteoutTool();
 }
 
 async function uploadPdf() {
@@ -1475,6 +1624,29 @@ async function applySelectionEdit(replacementText) {
   const model = await parseResponse(response);
   renderEditorModel(model);
   setStatus("Selection updated.");
+}
+
+async function whiteoutEditorRect(rect) {
+  ensureEditorOpen();
+  const payload = {
+    revision: state.editor.revision,
+    x0: rect.x0,
+    y0: rect.y0,
+    x1: rect.x1,
+    y1: rect.y1,
+  };
+  const response = await fetch(
+    `/api/session/${state.sessionId}/page/${state.editor.pageIndex}/editor/whiteout`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const model = await parseResponse(response);
+  resetWhiteoutTool();
+  renderEditorModel(model);
+  setStatus("Whiteout applied.");
 }
 
 async function undoEditor() {
@@ -1681,6 +1853,14 @@ els.editorDeleteBtn.addEventListener("click", async () => {
   }
 });
 
+els.editorWhiteoutBtn.addEventListener("click", () => {
+  if (!state.editor.open) {
+    return;
+  }
+  activateWhiteoutTool();
+  setStatus("Whiteout tool active. Draw a box on the page.");
+});
+
 els.editorUndoBtn.addEventListener("click", async () => {
   try {
     await undoEditor();
@@ -1777,6 +1957,10 @@ els.imageCancelBtn.addEventListener("click", () => {
 });
 
 els.editorOverlay.addEventListener("pointerdown", (event) => {
+  if (isWhiteoutToolActive()) {
+    startWhiteoutDraw(event);
+    return;
+  }
   if (!isImageToolActive()) {
     return;
   }
@@ -1814,10 +1998,12 @@ for (const handle of boundaryCornerHandles) {
 window.addEventListener("pointermove", (event) => {
   moveBoundaryResize(event, "pointer");
   moveImageInteraction(event);
+  moveWhiteoutInteraction(event);
 });
-window.addEventListener("pointerup", (event) => {
+window.addEventListener("pointerup", async (event) => {
   endBoundaryResize(event, "pointer");
   endImageInteraction(event);
+  await endWhiteoutInteraction(event);
   endSelection();
 });
 
@@ -1832,6 +2018,11 @@ window.addEventListener("keydown", async (event) => {
     if (isImageToolActive()) {
       resetImageTool(false);
       setStatus("Image tool canceled.");
+      return;
+    }
+    if (isWhiteoutToolActive()) {
+      resetWhiteoutTool();
+      setStatus("Whiteout tool canceled.");
       return;
     }
     try {

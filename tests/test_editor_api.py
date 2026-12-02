@@ -107,9 +107,24 @@ def _make_tight_multiline_widget_pdf(value: str) -> bytes:
 def _make_tight_line_overlap_pdf() -> bytes:
     doc = fitz.open()
     page = doc.new_page(width=420, height=220)
-    page.insert_text((36, 90), "Email: gregg.george@alumni.utoronto.ca", fontsize=16, fontname="helv")
+    page.insert_text((36, 90), "Email: alex.smith@example.edu", fontsize=16, fontname="helv")
     # Intentionally close vertical spacing so line bboxes overlap.
     page.insert_text((36, 104), "Personal Statement", fontsize=16, fontname="helv")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_resume_skills_overlap_pdf() -> bytes:
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((73, 728.2), "Communication", fontsize=8.9, fontname="helv")
+    page.insert_text(
+        (73, 737.8),
+        "Technical: PHP, MySQL, JavaScript, jQuery, HTML5, CSS",
+        fontsize=8.9,
+        fontname="helv",
+    )
     data = doc.tobytes()
     doc.close()
     return data
@@ -130,6 +145,30 @@ def _make_png_image_bytes(width: int = 96, height: int = 64, color: int = 0xD14D
     pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, width, height), 0)
     pix.clear_with(color)
     return pix.tobytes("png")
+
+
+def _make_image_backed_pdf() -> bytes:
+    doc = fitz.open()
+    page = doc.new_page(width=320, height=240)
+    page.insert_text((80, 80), "visible text", fontsize=16, fontname="helv")
+    page.insert_image(
+        fitz.Rect(100, 100, 220, 180),
+        stream=_make_png_image_bytes(width=120, height=80, color=0xD14D4D),
+        keep_proportion=False,
+    )
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_stacked_graphics_pdf() -> bytes:
+    doc = fitz.open()
+    page = doc.new_page(width=240, height=180)
+    page.draw_rect(fitz.Rect(40, 40, 200, 58), color=None, fill=(0, 0, 0), width=0)
+    page.draw_rect(fitz.Rect(40, 100, 200, 118), color=None, fill=(0, 0, 0), width=0)
+    data = doc.tobytes()
+    doc.close()
+    return data
 
 
 def _extract_text(pdf_bytes: bytes) -> str:
@@ -220,6 +259,15 @@ def _count_draft_page_images(session_id: str, page_index: int = 0) -> int:
     count = len(doc[page_index].get_images(full=True))
     doc.close()
     return count
+
+
+def _sample_page_rgb(pdf_bytes: bytes, x: int, y: int, page_index: int = 0) -> tuple[int, int, int]:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    pix = doc[page_index].get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
+    offset = ((y * pix.width) + x) * pix.n
+    rgb = tuple(pix.samples[offset : offset + 3])
+    doc.close()
+    return rgb
 
 
 @pytest.fixture(autouse=True)
@@ -767,6 +815,83 @@ def test_editor_insert_image_undo_redo(client: TestClient):
     assert _count_draft_page_images(uploaded["session_id"], 0) >= 1
 
 
+def test_editor_whiteout_blanks_image_pixels_and_removes_text(client: TestClient):
+    uploaded = _upload_pdf(client, _make_image_backed_pdf(), "whiteout_image.pdf")
+    model = _start_editor(client, uploaded["session_id"], 0)
+
+    response = client.post(
+        f"/api/session/{uploaded['session_id']}/page/0/editor/whiteout",
+        json={
+            "revision": model["revision"],
+            "x0": 95,
+            "y0": 68,
+            "x1": 185,
+            "y1": 150,
+        },
+    )
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["revision"] == model["revision"] + 1
+
+    save_response = client.post(f"/api/session/{uploaded['session_id']}/page/0/editor/save")
+    assert save_response.status_code == 200, save_response.text
+    download = client.get(f"/api/session/{uploaded['session_id']}/download")
+    assert download.status_code == 200, download.text
+    assert _sample_page_rgb(download.content, 130, 120) == (255, 255, 255)
+    outside_image = _sample_page_rgb(download.content, 205, 170)
+    assert outside_image != (255, 255, 255)
+
+
+def test_editor_whiteout_does_not_blank_graphics_above_box(client: TestClient):
+    uploaded = _upload_pdf(client, _make_stacked_graphics_pdf(), "whiteout_clipped.pdf")
+    model = _start_editor(client, uploaded["session_id"], 0)
+
+    response = client.post(
+        f"/api/session/{uploaded['session_id']}/page/0/editor/whiteout",
+        json={
+            "revision": model["revision"],
+            "x0": 35,
+            "y0": 95,
+            "x1": 205,
+            "y1": 123,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    save_response = client.post(f"/api/session/{uploaded['session_id']}/page/0/editor/save")
+    assert save_response.status_code == 200, save_response.text
+    download = client.get(f"/api/session/{uploaded['session_id']}/download")
+    assert download.status_code == 200, download.text
+    assert _sample_page_rgb(download.content, 80, 49) == (0, 0, 0)
+    assert _sample_page_rgb(download.content, 80, 108) == (255, 255, 255)
+
+
+def test_editor_whiteout_undo_redo(client: TestClient):
+    uploaded = _upload_pdf(client, _make_pdf([["Undo whiteout"]]), "whiteout_undo.pdf")
+    model = _start_editor(client, uploaded["session_id"], 0)
+
+    response = client.post(
+        f"/api/session/{uploaded['session_id']}/page/0/editor/whiteout",
+        json={
+            "revision": model["revision"],
+            "x0": 65,
+            "y0": 75,
+            "x1": 170,
+            "y1": 100,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["revision"] == model["revision"] + 1
+
+    undo_response = client.post(f"/api/session/{uploaded['session_id']}/page/0/editor/undo")
+    assert undo_response.status_code == 200, undo_response.text
+    assert undo_response.json()["revision"] == model["revision"] + 2
+
+    redo_response = client.post(f"/api/session/{uploaded['session_id']}/page/0/editor/redo")
+    assert redo_response.status_code == 200, redo_response.text
+    assert redo_response.json()["revision"] == model["revision"] + 3
+
+
 def test_editor_insert_multiple_images_same_page(client: TestClient):
     uploaded = _upload_pdf(client, _make_pdf([["Multi image"]]), "insert_image_multi.pdf")
     model = _start_editor(client, uploaded["session_id"], 0)
@@ -884,11 +1009,11 @@ def test_widget_multiline_autofit_uses_small_safety_margin(client: TestClient):
     doc.close()
 
 
-def test_widget_fixed_font_override_disables_auto_shrink(client: TestClient):
+def test_widget_multiline_font_override_still_shrinks_to_prevent_export_clipping(client: TestClient):
     uploaded = _upload_pdf(
         client,
-        _make_form_widget_pdf("Cacklingly evil (in secret), and very patient."),
-        "widget_fixed_override.pdf",
+        _make_tight_multiline_widget_pdf("Cacklingly evil (in secret), and very patient."),
+        "widget_multiline_fixed_override_fit.pdf",
     )
     model = _start_editor(client, uploaded["session_id"], 0)
     start_id, end_id = _find_char_range(model, "Cacklingly evil (in secret),")
@@ -899,14 +1024,17 @@ def test_widget_fixed_font_override_disables_auto_shrink(client: TestClient):
             "revision": model["revision"],
             "start_char_id": start_id,
             "end_char_id": end_id,
-            "replacement_text": "Very long replacement text that should be too large at this forced size for this field.",
+            "replacement_text": (
+                "Very long replacement text that should be too large at this forced size for this field. "
+                "It needs several wrapped lines so the saved PDF does not clip the lower content."
+            ),
             "style_override": {"font_size": 18.0, "font_name": "Helv"},
         },
     )
     assert response.status_code == 200, response.text
     warnings = response.json()["warnings"]
-    assert any("fixed override font size" in warning for warning in warnings)
-    assert not any("Form field font size reduced" in warning for warning in warnings)
+    assert any("Form field font size reduced" in warning for warning in warnings)
+    assert not any("fixed override font size" in warning for warning in warnings)
 
     save_response = client.post(f"/api/session/{uploaded['session_id']}/page/0/editor/save")
     assert save_response.status_code == 200, save_response.text
@@ -915,7 +1043,7 @@ def test_widget_fixed_font_override_disables_auto_shrink(client: TestClient):
     doc = fitz.open(stream=download.content, filetype="pdf")
     page = doc[0]
     trait_widget = next(w for w in (page.widgets() or []) if (w.field_name or "") == "PersonalityTraits")
-    assert abs(float(trait_widget.text_fontsize) - 18.0) < 0.01
+    assert float(trait_widget.text_fontsize) < 18.0
     doc.close()
 
 
@@ -981,7 +1109,7 @@ def test_widget_grayscale_text_color_does_not_crash_apply(client: TestClient):
 def test_replace_does_not_delete_overlapping_text_on_adjacent_line(client: TestClient):
     uploaded = _upload_pdf(client, _make_tight_line_overlap_pdf(), "tight_overlap_lines.pdf")
     model = _start_editor(client, uploaded["session_id"], 0)
-    start_id, end_id = _find_char_range(model, "gregg.george")
+    start_id, end_id = _find_char_range(model, "alex.smith")
 
     response = client.post(
         f"/api/session/{uploaded['session_id']}/page/0/editor/apply",
@@ -996,8 +1124,36 @@ def test_replace_does_not_delete_overlapping_text_on_adjacent_line(client: TestC
     updated = response.json()
     joined = "".join(c["text"] for c in updated["chars"])
     assert "TEST" in joined
-    assert "gregg.george" not in joined
+    assert "alex.smith" not in joined
     assert "Personal Statement" in joined
+
+
+def test_single_line_resume_style_replace_uses_baseline_when_line_bboxes_overlap(client: TestClient):
+    target = "Technical: PHP, MySQL, JavaScript, jQuery, HTML5, CSS"
+    replacement = "Github: https://github.com/Grmoamdoa"
+    uploaded = _upload_pdf(client, _make_resume_skills_overlap_pdf(), "resume_skills_overlap.pdf")
+    model = _start_editor(client, uploaded["session_id"], 0)
+    start_id, end_id = _find_char_range(model, target)
+
+    response = client.post(
+        f"/api/session/{uploaded['session_id']}/page/0/editor/apply",
+        json={
+            "revision": model["revision"],
+            "start_char_id": start_id,
+            "end_char_id": end_id,
+            "replacement_text": replacement,
+        },
+    )
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    joined = "".join(c["text"] for c in updated["chars"])
+    assert replacement in joined
+    assert target not in joined
+    assert "Communication" in joined
+    assert not any("does not fit" in warning for warning in updated["warnings"])
+
+    github_char = next(c for c in updated["chars"] if c["text"] == "G")
+    assert abs(github_char["font_size"] - 8.9) <= 0.2
 
 
 def test_editor_save_and_cancel(client: TestClient):

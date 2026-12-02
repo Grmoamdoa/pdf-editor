@@ -1,0 +1,5 @@
+# Windows note: pywebview depends on pythonnet there, and pythonnet currently supports
+# Python 3.7-3.13, not Python 3.14.
+-r requirements.txt
+pyinstaller==6.16.0
+pywebview==5.4
